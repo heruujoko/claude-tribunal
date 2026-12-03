@@ -4,22 +4,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Claude Code **plugin** (`tribunal`) whose native `classic.PreToolUse` adapter adjudicates tool calls through **jev** — TypeSafe AI's typed-decision model. Requires mod-capable Claude Code (terminal v2.1.287+, tested v2.1.289). Calls already restricted by downstream hooks keep that restriction. Jev verdicts map to Claude Code's permission decisions:
+A dual-harness **plugin** (`tribunal`) for Claude Code and Antigravity (`agy`) that adjudicates tool calls through **jev** — TypeSafe AI's typed-decision model. Claude Code uses the native `classic.PreToolUse` adapter (requires mod-capable Claude Code: terminal v2.1.287+, tested v2.1.289); Antigravity loads root `plugin.json` + root `hooks.json` invoking `python3 -I ./hooks/tribunal.py --agy`. Calls already restricted by downstream hooks keep that restriction. Jev verdicts map to permission decisions:
 
-| jev `choice` | Hook output | Effect |
-|---|---|---|
-| `allowed` | `allow` | runs, no prompt |
-| `rejected` | `deny` + reason | blocked, reason shown to Claude |
-| `human_ask` | `ask` | normal human permission prompt |
+| jev `choice` | Claude Code | Antigravity (`--agy`) | Effect |
+|---|---|---|---|
+| `allowed` | `allow` | `allow` | runs, no prompt |
+| `rejected` | `deny` + reason | `deny` + reason | blocked, reason shown to agent |
+| `human_ask` (confident) | `ask` (deferrable) | `ask` | normal prompt; respects saved allow rules |
+| low confidence / error / budget / corrupt profile | `ask` (forced) | `force_ask` | forces human prompt, ignoring saved allow rules |
 
 **Load-bearing invariant: fail-to-human.** Any error (endpoint down, timeout, malformed answer, missing key) falls through to Claude Code's native permission flow via non-blocking exit or explicit `ask`. The hook may only tighten permissions, never loosen them. Never "fix" a failure path into an auto-allow.
 
 ## Commands
 
 ```bash
-python3 -m unittest discover -s tests -v   # Python regressions
+python3 -m unittest discover -s tests -v   # Python regressions (Claude + Antigravity)
 claude plugin test .                       # native adapter regressions
 claude plugin validate .
+agy plugin validate .                      # --strict warns on Claude's coexisting hooks/hooks.json
 python3 tests/check_native_permissions.py  # real engine, local mock providers
 ```
 
@@ -32,7 +34,7 @@ Credentials are **env-only — nothing reads a config file for keys, creds never
 
 Tiered evaluation in a stdlib-only Python script (`hooks/tribunal.py`), invoked by the thin native adapter (`hooks/register.ts`):
 
-1. **Fast path** — safe-tools list + exact built-in Bash commands (`git status`, `pwd`) → `allow` with zero network. Rules JSON can remove but not add built-in fast-path entries. Never prefix/regex-match Bash into auto-allow.
+1. **Fast path** — safe-tools list (`DEFAULT_SAFE_TOOLS` for Claude Code; `AGY_SAFE_TOOLS` for Antigravity) + exact built-in shell commands (`git status`, `pwd` on Claude `Bash`, or sandboxed non-daemon Antigravity `run_command` with `not BypassSandbox and not IsDaemon`) → `allow` with zero network. Rules JSON can remove but not add built-in fast-path entries. Never prefix/regex-match shell commands into auto-allow.
 2. **Jev path** — one POST: `state` (cwd, tool, input) + a single `choice` question whose criteria are the three verdicts. Inputs above 8 KiB go straight to `ask`; never approve based on a truncated view. `answers.verdict.choice` maps via dict lookup; missing/low/invalid confidence → `ask`.
 
 For a valid, sufficiently confident `human_ask` only, the adapter queries `$.tool.check` on the full effective input (including downstream rewrites). An `allow` with a nonempty explicit matching `rule` removes Tribunal's ask and defers to native permissions. No mode-only consent, approval cache, settings parsing, or settings writes. Failures and low-confidence asks are never eligible. Preserve other hooks' asks/denials and context. Adapter/process/query failures force `ask`; module-load failures cannot run that fallback, so loading must be verified.
@@ -52,7 +54,7 @@ Workflow context for Jev evaluations. Profiles describe routine work but never o
 - `office-design`: scoped document/asset editing, converting, exporting
 - `browsing`: public read-only web retrieval
 
-**Storage:** `~/.claude/tribunal/profiles.json` (global, not per-repo)
+**Storage:** `~/.claude/tribunal/profiles.json` (Claude Code) and `~/.gemini/tribunal/profiles.json` (Antigravity) — global per harness, not per-repo.
 
 **Skills:**
 - `/tribunal:profile` — list, show, switch profiles
@@ -65,14 +67,15 @@ Workflow context for Jev evaluations. Profiles describe routine work but never o
 - Invalid/corrupt storage forces ask (fail-to-human)
 - Custom profiles provide context, not authorization
 
-**CLI:** `python3 -I hooks/profiles.py list|show|switch NAME|create < json`
+**CLI:** `python3 -I hooks/profiles.py [--agy] list|show|switch NAME|create < json`
 
 See `docs/plans/2026-10-11-evaluation-profiles-design.md` for architecture details.
 
 ## Where things are
 
-- `hooks/register.ts` — native permission-aware adapter (automatic registration)
-- `hooks/tribunal.py` — Python evaluator; `--native` includes ask eligibility, default retains classic JSON
+- `plugin.json`, `hooks.json` — root Antigravity plugin manifest and `PreToolUse` hook registration (`--agy`)
+- `hooks/register.ts` — Claude Code native permission-aware adapter (automatic registration)
+- `hooks/tribunal.py` — Python evaluator; `--native` includes ask eligibility, `--agy` normalizes Antigravity `toolCall` payloads and emits `allow|deny|ask|force_ask`, default retains classic JSON
 - `hooks/validator.py` — backwards-compatibility alias for `hooks/tribunal.py`
 - `hooks/profiles.py` — evaluation profiles: loading, validation, CLI
 - `skills/setup-cloudflare/SKILL.md` — setup skill (`/tribunal:setup-cloudflare`)

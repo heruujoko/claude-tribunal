@@ -293,3 +293,14 @@ workspace; documented in the README. Main-thread run: all checks pass.
 - **Docs.** The resume note was retired in favour of the design and plan docs.
 
 Main verified Python 107 passed / 1 skipped (fish unavailable), native adapter tests, plugin validation and real-engine permission checks.
+
+## 2026-12-03 — Antigravity (`agy`) Support
+
+**35. Live `agy` v1.5.22 hook spike.** Before writing any adapter code, a throwaway workspace spike (`docs/research/2026-12-03-agy-hook-spike.md`) captured live `PreToolUse` stdin payloads and verified all decision and failure paths on `agy` v1.5.22: camelCase `toolCall.{name,args}` + `cwd`, `run_command` with `CommandLine`, native 4-way output (`allow`, `deny`, `ask`, `force_ask`), and fail-closed behavior on exit code 1 or invalid JSON.
+
+**36. Dual-manifest packaging, separate profile stores, and `--agy` adapter.**
+- **Dual-manifest at repo root:** Added root `plugin.json` and root `hooks.json` (`python3 -I ./hooks/tribunal.py --agy`, 30s timeout) alongside Claude Code's `.claude-plugin/` and `hooks/hooks.json` so one repository installs directly into both harnesses without touching Claude's TS adapter. Note: `agy plugin validate . --strict` emits one warning for Claude's coexisting `hooks/hooks.json` (which Antigravity intentionally ignores when root `plugin.json` is present); non-strict `agy plugin validate .` passes cleanly.
+- **Per-harness profile stores:** Threaded `harness="claude"|"agy"` through `hooks/profiles.py` (`~/.claude/tribunal/profiles.json` default; `~/.gemini/tribunal/profiles.json` with `--agy`), preserving identical symlink refusal on `.gemini` and `.gemini/tribunal`, `O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, atomic writes, and `flock`.
+- **Agy fast path & guards:** Added `AGY_SAFE_TOOLS` (`read_file`, `view_file`, `grep_search`, `find_by_name`, `list_dir`, `update_steps`) with restrictive-only `config.json` validation, and guarded `run_command` fast path (`git status`, `pwd`) so `BypassSandbox` or `IsDaemon` calls never fast-path.
+- **4-way decision mapping:** `--agy` maps confident `human_ask` to `ask` (honoring Antigravity's "Always Allow" cache) and low-confidence, missing key, oversized input, corrupt profile, malformed payload, or transport/config errors to `force_ask`. Unrecognized CLI flags and malformed stdin exit `1` with `tribunal: <ExcType>` on stderr.
+- **Skills & docs:** Updated `skills/profile/SKILL.md`, `skills/create-profile/SKILL.md`, `skills/setup-cloudflare/SKILL.md`, `README.md`, and `CLAUDE.md` with Antigravity invocations while preserving all existing Claude Code contracts and tests.

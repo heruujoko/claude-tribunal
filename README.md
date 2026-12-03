@@ -1,8 +1,8 @@
 # Claude Tribunal (`tribunal`)
 
-> Multi-verdict SLM decision engine and tool adjudicator for Claude Code.
+> Multi-verdict SLM decision engine and tool adjudicator for Claude Code and Antigravity (`agy`).
 
-Tribunal is a Claude Code plugin whose `PreToolUse` hook intercepts every tool call and evaluates it against **jev** — TypeSafe AI's typed-decision model. 
+Tribunal is a dual-harness plugin (Claude Code and Antigravity) whose `PreToolUse` hook intercepts every tool call and evaluates it against **jev** — TypeSafe AI's typed-decision model. 
 
 Like the Living Tribunal's three-faced judgment, every action is weighed into one of three explicit verdicts:
 
@@ -18,7 +18,7 @@ Like the Living Tribunal's three-faced judgment, every action is weighed into on
 
 Tribunal operates in two evaluation tiers:
 
-1. **Fast Path (0 ms, 0 network):** Safe read-only inspection tools (`Read`, `Glob`, `Grep`, Task tools) and exact harmless shell commands (`git status`, `pwd`) are immediately approved locally without making a network call.
+1. **Fast Path (0 ms, 0 network):** Safe read-only inspection tools (`Read`, `Glob`, `Grep`, Task tools in Claude Code; `read_file`, `view_file`, `grep_search`, `find_by_name`, `list_dir`, `update_steps` in Antigravity) and exact harmless shell commands (`git status`, `pwd`, restricted to sandboxed non-daemon `run_command` in Antigravity) are immediately approved locally without making a network call.
 2. **Jev SLM Path:** Any tool call outside the fast path is dispatched to a fast small language model (`jev`) on your configured provider (Hosted or Cloudflare Workers AI) with structured evaluation criteria. The model's typed answer is mapped directly to Claude Code's permission system.
 
 ### Respecting Saved Permissions
@@ -42,7 +42,7 @@ Tribunal ships with three built-in evaluation profiles that provide workflow con
 - **office-design**: Document/spreadsheet/slide work — scoped file editing and export
 - **browsing**: Public read-only web retrieval — no account actions, publishing, or uploads
 
-Developer is an intentional new default for routine development calls. Profiles provide context, not security exemptions or fast-path rules. Immutable security guidance is always included, and tool input remains untrusted. Selection is global across all Tribunal sessions, stored in `~/.claude/tribunal/profiles.json`, and read on each evaluation (no restart needed).
+Developer is an intentional new default for routine development calls. Profiles provide context, not security exemptions or fast-path rules. Immutable security guidance is always included, and tool input remains untrusted. Selection is global per harness — stored in `~/.claude/tribunal/profiles.json` for Claude Code and `~/.gemini/tribunal/profiles.json` for Antigravity — and read on each evaluation (no restart needed).
 
 - `/tribunal:profile` lists, shows, and switches profiles.
 - `/tribunal:create-profile` interviews you, previews exact structured fields, saves after approval, and separately confirms activation. Custom profile fields are sent to the configured provider as workflow context; `ask_before` is model guidance, not a guaranteed prompt.
@@ -75,7 +75,27 @@ Install directly into Claude Code with two simple commands:
 
 *(After installation, restart Claude Code or run `/reload-plugins` to load the hook and skill).*
 
-### For Local Development
+### For Antigravity (`agy`)
+
+The repository ships root `plugin.json` and `hooks.json` alongside Claude Code's `.claude-plugin/` and `hooks/hooks.json`, so one checkout installs directly into Antigravity:
+
+```bash
+agy plugin install /path/to/claude-tribunal
+agy plugin validate /path/to/claude-tribunal
+```
+
+Under Antigravity, `hooks.json` runs `python3 -I ./hooks/tribunal.py --agy` and maps Jev verdicts to Antigravity's 4-way `PreToolUse` decision contract:
+
+| Verdict (`choice`) | `--agy` Decision | Effect |
+|---|---|---|
+| `allowed` | `allow` | Runs without prompting |
+| `rejected` | `deny` | Blocked with reason |
+| `human_ask` (confident) | `ask` | Honors Antigravity's native "Always Allow" cache |
+| Low confidence, missing key, oversized input, corrupt profile, or error | `force_ask` | Always prompts, ignoring cached permissions |
+
+Antigravity profiles are stored separately at `~/.gemini/tribunal/profiles.json` (manageable via `python3 -I hooks/profiles.py --agy list|show|switch NAME|create` or the bundled `/profile` and `/create-profile` skills).
+
+### For Local Development (Claude Code)
 
 If you are developing locally or testing changes from a clone:
 
@@ -163,7 +183,10 @@ The Python evaluator uses only the standard library; the TypeScript adapter uses
 python3 -m unittest discover -s tests -v
 claude plugin test .
 claude plugin validate .
+agy plugin validate .
 python3 tests/check_native_permissions.py
 ```
+
+Note: `agy plugin validate . --strict` flags Claude Code's coexisting `hooks/hooks.json` as an unused-in-Antigravity warning; non-strict `agy plugin validate .` passes cleanly.
 
 The integration check requires Claude Code v2.1.289+ and runs normal model-initiated calls against local mock model/Jev endpoints in a temporary project, without real provider credentials or spend. It checks saved-rule scope, compound calls, deny/ask precedence, session expiry, one-time approval, user/project/local settings levels (including untrusted-workspace and disabled-source cases), and rule removal. PermissionRequest hooks simulate approval responses; actual interactive “Yes” dialogs are not covered.
