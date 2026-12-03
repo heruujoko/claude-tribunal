@@ -1,0 +1,8 @@
+{
+  "name": "tribunal",
+  "description": "Multi-verdict SLM decision engine and tool adjudicator for Antigravity",
+  "version": "0.1.0",
+  "author": {
+    "name": "Heru Utomo"
+  }
+}

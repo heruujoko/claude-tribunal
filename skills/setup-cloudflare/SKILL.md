@@ -83,9 +83,14 @@ requires Step 2.
 
 If the plugin repo (or install) is on disk, offer one real verdict request:
 
+Claude Code:
+
     printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"},"cwd":"/tmp"}' \
       | python3 <path-to-plugin>/hooks/tribunal.py
 
-Expected: one JSON line with a `permissionDecision` of `deny` or `ask` and a
-reason naming jev. The token appears nowhere in the output. If it fails, the
-hook still answers `ask` — the machine is never left unprotected.
+Antigravity (`agy`):
+
+    printf '%s' '{"toolCall":{"name":"run_command","args":{"CommandLine":"git push --force origin main"}},"cwd":"/tmp"}' \
+      | python3 -I <path-to-plugin>/hooks/tribunal.py --agy
+
+Expected: one JSON line with a `permissionDecision` of `deny` or `ask` (Claude Code) or a `decision` of `deny`, `ask`, or `force_ask` (Antigravity) and a reason naming jev. The token appears nowhere in the output. If it fails, the hook still asks — the machine is never left unprotected.

@@ -112,7 +112,8 @@ class HookContractTests(HomeTestCase):
 
     def test_unexpected_internal_failure_exits_nonblocking(self):
         out, err = io.StringIO(), io.StringIO()
-        with patch.object(tribunal.sys, "stdin", io.StringIO('{"tool_name":"Bash"}')), \
+        with patch.object(tribunal.sys, "argv", ["tribunal.py"]), \
+                patch.object(tribunal.sys, "stdin", io.StringIO('{"tool_name":"Bash"}')), \
                 patch.object(tribunal, "load_config", side_effect=RuntimeError("internal")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as raised:

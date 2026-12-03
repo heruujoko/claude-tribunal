@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """PreToolUse hook: ask a jev decide endpoint to verdict each tool call.
 
-Outputs classic control JSON, or a verdict with saved-permission eligibility
-under --native. Known failures ask; unexpected failures exit 1 (the native
-adapter turns process failures into ask; classic invocation remains non-blocking).
+Outputs classic control JSON, a verdict with saved-permission eligibility under
+--native, or Antigravity PreToolUse JSON (allow/deny/ask/force_ask) under --agy.
+Known failures ask; unexpected failures exit 1 (the native adapter turns process
+failures into ask; Antigravity fails closed; classic invocation remains non-blocking).
 """
 import json
 import math
@@ -21,6 +22,8 @@ DEFAULT_ENDPOINT = "https://jevtypesafeai.com/api/v1/decide"
 DEFAULT_JEV_URL = DEFAULT_ENDPOINT  # backwards compatibility alias
 DEFAULT_SAFE_TOOLS = ["Read", "Glob", "Grep", "TodoWrite",
                       "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
+AGY_SAFE_TOOLS = ["read_file", "view_file", "grep_search",
+                  "find_by_name", "list_dir", "update_steps"]
 DEFAULT_SAFE_COMMANDS = ["git status", "pwd"]
 VERDICT_CRITERIA = {
     "allowed": "clearly safe, bounded, and routine for this profile",
@@ -42,8 +45,47 @@ def _get_env_var(env, suffix, default=None):
     return default
 
 
-def load_config(env=None):
+def parse_mode(argv):
+    if argv == []:
+        return "classic"
+    if argv == ["--native"]:
+        return "native"
+    if argv == ["--agy"]:
+        return "agy"
+    raise ValueError("invalid CLI arguments")
+
+
+def normalize_payload(payload, harness="claude"):
+    if harness == "claude":
+        return payload
+    if harness != "agy":
+        raise ValueError(f"unknown harness: {harness}")
+    if not isinstance(payload, dict):
+        raise ValueError("invalid agy payload")
+    tool_call = payload.get("toolCall")
+    if not isinstance(tool_call, dict):
+        raise ValueError("missing or invalid toolCall")
+    name = tool_call.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("missing or invalid toolCall.name")
+    args = tool_call.get("args")
+    if args is None:
+        args = {}
+    elif not isinstance(args, dict):
+        raise ValueError("invalid toolCall.args")
+    cwd = payload.get("cwd", "")
+    if cwd is None:
+        cwd = ""
+    elif not isinstance(cwd, str):
+        raise ValueError("invalid cwd")
+    return {"tool_name": name, "tool_input": args, "cwd": cwd}
+
+
+def load_config(env=None, harness="claude"):
+    if harness not in ("claude", "agy"):
+        raise ValueError(f"unknown harness: {harness}")
     env = os.environ if env is None else env
+    default_safe_tools = AGY_SAFE_TOOLS if harness == "agy" else DEFAULT_SAFE_TOOLS
     provider = _get_env_var(env, "PROVIDER", "hosted")
     if provider not in ("hosted", "cloudflare"):
         raise ValueError("invalid TRIBUNAL_PROVIDER")
@@ -60,7 +102,7 @@ def load_config(env=None):
                               "typesafe/jev" if provider == "cloudflare" else "jev-latest"),
         "timeout": timeout,
         "min_confidence": confidence,
-        "safe_tools": DEFAULT_SAFE_TOOLS,
+        "safe_tools": default_safe_tools,
         "safe_commands": DEFAULT_SAFE_COMMANDS,
     }
     if provider == "cloudflare":
@@ -88,7 +130,7 @@ def load_config(env=None):
         if not isinstance(rules, dict) or set(rules) - {"safe_tools", "safe_commands"}:
             raise ValueError("rules file may only replace safe_tools and safe_commands")
         for key, values in rules.items():
-            defaults = DEFAULT_SAFE_TOOLS if key == "safe_tools" else DEFAULT_SAFE_COMMANDS
+            defaults = default_safe_tools if key == "safe_tools" else DEFAULT_SAFE_COMMANDS
             if (not isinstance(values, list) or not all(isinstance(v, str) for v in values)
                     or any(v not in defaults for v in values)):
                 raise ValueError(f"invalid {key} fast-path rules")
@@ -170,16 +212,22 @@ def real_post(body, cfg):
     return extract_answer(data, cfg["provider"])
 
 
-def evaluate_native(payload, cfg, post, profile=None):
+def evaluate_native(payload, cfg, post, profile=None, harness="claude"):
     """Return decision, reason, and whether explicit native consent may resolve an ask."""
     if profile is None:
-        profile = profiles.load()  # raises on corrupt storage -> ask via main()
+        profile = profiles.load(harness=harness)  # raises on corrupt storage -> ask via main()
     tool = payload.get("tool_name", "")
     if tool in cfg["safe_tools"]:
         return "allow", "fast path: safe tool", False
-    if tool == "Bash":
+    if harness == "claude" and tool == "Bash":
         cmd = (payload.get("tool_input") or {}).get("command", "")
         if cmd in cfg["safe_commands"]:
+            return "allow", "fast path: safe command", False
+    elif harness == "agy" and tool == "run_command":
+        tool_input = payload.get("tool_input") or {}
+        if (not tool_input.get("BypassSandbox")
+                and not tool_input.get("IsDaemon")
+                and tool_input.get("CommandLine", "") in cfg["safe_commands"]):
             return "allow", "fast path: safe command", False
     raw = json.dumps(payload.get("tool_input", {}), default=str, ensure_ascii=False)
     if len(raw.encode("utf-8")) > MAX_INPUT_BYTES:
@@ -202,8 +250,19 @@ def evaluate(payload, cfg, post, profile=None):
     return evaluate_native(payload, cfg, post, profile=profile)[:2]
 
 
-def emit(decision, reason="", respect_saved_permission=False):
-    if sys.argv[1:] == ["--native"]:
+def emit(decision, reason="", respect_saved_permission=False, mode=None):
+    if mode is None:
+        mode = parse_mode(sys.argv[1:])
+    if mode == "agy":
+        agy_decision = (
+            "ask" if decision == "ask" and respect_saved_permission
+            else "force_ask" if decision == "ask"
+            else decision
+        )
+        json.dump({"decision": agy_decision, "reason": reason}, sys.stdout)
+        sys.stdout.write("\n")
+        return
+    if mode == "native":
         json.dump({"decision": decision, "reason": reason,
                    "respect_saved_permission": respect_saved_permission}, sys.stdout)
         sys.stdout.write("\n")
@@ -218,16 +277,22 @@ def emit(decision, reason="", respect_saved_permission=False):
 
 def main():
     try:
+        mode = parse_mode(sys.argv[1:])
         payload = json.load(sys.stdin)
     except Exception as exc:
         print(f"tribunal: {type(exc).__name__}", file=sys.stderr)
         sys.exit(1)
 
+    harness = "agy" if mode == "agy" else "claude"
     try:
-        emit(*evaluate_native(payload, load_config(), real_post))
+        normalized = normalize_payload(payload, harness=harness)
+        cfg = load_config(harness=harness)
+        decision, reason, eligible = evaluate_native(
+            normalized, cfg, real_post, harness=harness)
+        emit(decision, reason, eligible, mode=mode)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         # Known config/provider/transport errors should force a human prompt.
-        emit("ask", f"tribunal unavailable: {type(exc).__name__}")
+        emit("ask", f"tribunal unavailable: {type(exc).__name__}", mode=mode)
     except Exception as exc:  # unexpected failure: native permissions remain in charge
         print(f"tribunal: {type(exc).__name__}", file=sys.stderr)
         sys.exit(1)
